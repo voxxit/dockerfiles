@@ -1,6 +1,6 @@
 #!/bin/bash
 
-PG_VERSION=${PG_VERSION:-"9.3"}
+PG_VERSION=${PG_VERSION:-"18"}
 PWFILE=${PGDATA}/../pwfile
 
 if [ ! -f PWFILE ]; then
