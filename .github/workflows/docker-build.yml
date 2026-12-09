@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 name: Build Docker Images
 
 on:
@@ -13,18 +14,51 @@ on:
       - ".github/workflows/docker-build.yml"
   workflow_dispatch:
 
+# contents: write is required by the GitHub dependency submission API used by
+# sbom-action's dependency-snapshot step (push runs only).
+permissions:
+  contents: write
+
 jobs:
-  build-web-servers:
-    name: Build Web Servers & Proxies
+  build:
+    name: Build ${{ matrix.category }} (${{ matrix.image }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        image:
-          - nginx
-          - nginx-geoip2
-          - nginx-http2
-          - nginx-rtmp
-          - haproxy
+        include:
+          - category: web-servers
+            image: nginx
+          - category: web-servers
+            image: nginx-geoip2
+          - category: web-servers
+            image: nginx-http2
+          - category: web-servers
+            image: nginx-rtmp
+          - category: web-servers
+            image: haproxy
+          - category: databases
+            image: pg
+          - category: databases
+            image: redis
+          - category: databases
+            image: memcached
+          - category: infrastructure
+            image: vault
+          - category: infrastructure
+            image: powerdns
+          - category: infrastructure
+            image: rsyslog
+          - category: infrastructure
+            image: apt-mirror
+          - category: infrastructure
+            image: swarm
+          - category: development
+            image: grunt
+          - category: development
+            image: jq
+          - category: development
+            image: goaccess
     steps:
       - uses: actions/checkout@v4
 
@@ -43,101 +77,35 @@ jobs:
         with:
           context: ./${{ matrix.image }}
           push: ${{ github.event_name != 'pull_request' }}
+          load: true
           tags: voxxit/${{ matrix.image }}:latest
+          # BuildKit attestations attach an in-toto SBOM + provenance record to
+          # the pushed image index (Docker Hub); verifiable via cosign/oras.
+          provenance: ${{ github.event_name != 'pull_request' }}
+          sbom: ${{ github.event_name != 'pull_request' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  build-databases:
-    name: Build Databases & Caching
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        image:
-          - pg
-          - redis
-          - memcached
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          # docker: prefix forces syft to scan the image we just built locally
+          # (a bare ref would resolve to the registry, i.e. the previous push).
+          image: docker:voxxit/${{ matrix.image }}:latest
+          format: cyclonedx-json
+          output-file: sbom-${{ matrix.image }}.cdx.json
+          artifact-name: sbom-${{ matrix.image }}.cdx.json
+          upload-artifact: true
+          upload-release-assets: false
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
+      # Push runs feed each image SBOM into the repo's dependency graph, where
+      # it shows up in Dependabot alerts, Dependency Review and the SBOM export API.
+      - name: Submit SBOM to GitHub dependency graph
+        if: github.event_name == 'push'
+        uses: anchore/sbom-action@v0
         with:
-          context: ./${{ matrix.image }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: voxxit/${{ matrix.image }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  build-infrastructure:
-    name: Build Infrastructure & Tools
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        image:
-          - vault
-          - powerdns
-          - rsyslog
-          - apt-mirror
-          - swarm
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./${{ matrix.image }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: voxxit/${{ matrix.image }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  build-development:
-    name: Build Development Tools
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        image:
-          - grunt
-          - jq
-          - goaccess
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Docker Hub
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./${{ matrix.image }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: voxxit/${{ matrix.image }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          image: docker:voxxit/${{ matrix.image }}:latest
+          format: cyclonedx-json
+          dependency-snapshot: true
+          upload-artifact: false
+          upload-release-assets: false
